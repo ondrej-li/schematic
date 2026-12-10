@@ -1,0 +1,30 @@
+openapi: 3.1.0
+info:
+  title: Embedded Library Example
+  version: 1.0.0
+components:
+  schemas:
+    Task:
+      description: Minimal task table synced on Go service startup.
+      x-db-table: tasks
+      x-db-indexes:
+        - name: idx_tasks_status_created
+          columns: [status, created_at]
+      type: object
+      required: [id, title, status, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+          x-db-pk: true
+          x-db-default: gen_random_uuid()
+        title:
+          type: string
+        status:
+          type: string
+          enum: [todo, in_progress, done]
+          x-db-default: "'todo'"
+        created_at:
+          type: string
+          format: date-time
+          x-db-default: now()

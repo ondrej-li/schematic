@@ -1,0 +1,99 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  go-check:
+    name: Go Hygiene, Unit & Live PostGIS Tests
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgis/postgis:17-3.5
+        env:
+          POSTGRES_USER: schematic
+          POSTGRES_PASSWORD: schematic_ci_password
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U schematic -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+          check-latest: true
+          cache: true
+
+      - name: Verify gofmt & go fmt
+        run: |
+          go fmt ./...
+          unformatted=$(gofmt -s -l .)
+          if [ -n "$unformatted" ]; then
+            echo "Unformatted Go files:"
+            echo "$unformatted"
+            exit 1
+          fi
+          git diff --exit-code -- '*.go'
+
+      - name: Verify goimports
+        run: |
+          unformatted=$(go run golang.org/x/tools/cmd/goimports@v0.42.0 -l .)
+          if [ -n "$unformatted" ]; then
+            echo "Files needing goimports:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Verify go fix
+        run: |
+          go fix ./...
+          git diff --exit-code -- '*.go'
+
+      - name: Verify go mod tidy
+        run: |
+          go mod tidy
+          git diff --exit-code -- go.mod go.sum
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Run staticcheck
+        run: go run honnef.co/go/tools/cmd/staticcheck@2026.1 ./...
+
+      - name: Run govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...
+
+      - name: Run unit & live PostgreSQL/PostGIS integration tests
+        env:
+          SCHEMATIC_TEST_DATABASE_URL: postgres://schematic:schematic_ci_password@127.0.0.1:5432/postgres?sslmode=disable
+        run: |
+          go test -race -coverprofile=coverage.out -v ./...
+          go tool cover -func=coverage.out
+
+      - name: Smoke-test embedded library example
+        run: go run ./examples/embedded > /dev/null
+
+      - name: Cross-compile standalone CLI
+        run: |
+          GOOS=linux   GOARCH=amd64 CGO_ENABLED=0 go build -o /tmp/schematic-linux-amd64 ./cmd/schematic
+          GOOS=linux   GOARCH=arm64 CGO_ENABLED=0 go build -o /tmp/schematic-linux-arm64 ./cmd/schematic
+          GOOS=darwin  GOARCH=arm64 CGO_ENABLED=0 go build -o /tmp/schematic-darwin-arm64 ./cmd/schematic
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -o /tmp/schematic-windows-amd64.exe ./cmd/schematic

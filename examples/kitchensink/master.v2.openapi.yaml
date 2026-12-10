@@ -1,0 +1,200 @@
+openapi: 3.1.0
+info:
+  title: Schematic Kitchensink Schema (v0.2.0)
+  version: 0.2.0
+
+x-db-extensions:
+  - postgis
+  - pgcrypto
+
+x-db-functions:
+  - name: set_updated_at
+    schema: public
+    args: ""
+    returns: trigger
+    language: plpgsql
+    volatility: VOLATILE
+    body: |
+      BEGIN
+        NEW.updated_at = now();
+        RETURN NEW;
+      END;
+
+components:
+  schemas:
+    HealthResponse:
+      type: object
+      properties:
+        status:
+          type: string
+
+    RoadAccessClass:
+      type: string
+      enum:
+        - forest_truck_40t
+        - tractor_trailer
+        - pickup_4x4
+        - hand_carry
+
+    LotStatus:
+      type: string
+      enum:
+        - draft
+        - published
+        - reserved
+        - closed
+        - archived
+
+    User:
+      type: object
+      x-db-table: users
+      x-migration:
+        strategy: standard
+        lock_timeout: 2s
+      required:
+        - id
+        - email
+        - locale
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+          x-db-pk: true
+          x-db-default: gen_random_uuid()
+        email:
+          type: string
+          x-db-unique: true
+        password_hash:
+          type: string
+          x-visibility: db-only
+        locale:
+          type: string
+          default: cs
+          enum: [cs, en, sk, de, pl]
+        roles:
+          type: array
+          x-db-type: jsonb
+          x-db-default: "'[]'::jsonb"
+        display_badge:
+          type: string
+          x-visibility: api-only
+        created_at:
+          type: string
+          format: date-time
+          x-db-default: now()
+        updated_at:
+          type: string
+          format: date-time
+          x-db-default: now()
+      x-db-triggers:
+        - name: trg_users_updated_at
+          timing: BEFORE
+          events: [UPDATE]
+          for_each: ROW
+          function: set_updated_at()
+
+    TimberLot:
+      type: object
+      x-db-table: timber_lots
+      x-migration:
+        strategy: expand_contract
+        lock_timeout: 1500ms
+        notes: Rename volume column, widen legacy_seq, add EUDR fields, drop deprecated_note
+      required:
+        - id
+        - owner_id
+        - status
+        - road_access_class
+        - location_point
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+          x-db-pk: true
+          x-db-default: gen_random_uuid()
+        owner_id:
+          type: string
+          format: uuid
+          x-db-fk: users(id) ON DELETE CASCADE
+          x-db-index: true
+        status:
+          $ref: "#/components/schemas/LotStatus"
+          default: draft
+        road_access_class:
+          $ref: "#/components/schemas/RoadAccessClass"
+        indicative_volume_m3:
+          type: number
+          x-db-renamed-from: estimated_volume_m3
+          description: Indicative volume estimate only (orientacni kubatura)
+        legacy_seq:
+          type: integer
+          format: int64
+        cadastral_parcel_id:
+          type: ["string", "null"]
+          description: CUZK parcel identifier for EUDR retention
+        eudr_harvest_timestamp:
+          type: ["string", "null"]
+          format: date-time
+        location_point:
+          type: object
+          x-db-type: geography(Point, 4326)
+        parcel_polygon:
+          type: object
+          x-db-type: geography(Polygon, 4326)
+          x-visibility: internal
+        attributes:
+          type: object
+          x-db-type: jsonb
+          x-db-default: "'{}'::jsonb"
+        distance_km:
+          type: number
+          x-visibility: api-only
+        created_at:
+          type: string
+          format: date-time
+          x-db-default: now()
+        updated_at:
+          type: string
+          format: date-time
+          x-db-default: now()
+      x-db-indexes:
+        - name: idx_timber_lots_location_gist
+          method: gist
+          columns: [location_point]
+          migration:
+            concurrently: true
+        - name: idx_timber_lots_attributes_gin
+          method: gin
+          columns: [attributes]
+          migration:
+            concurrently: true
+        - name: idx_timber_lots_published_created
+          method: btree
+          columns: [created_at]
+          where: "status = 'published'"
+          migration:
+            concurrently: true
+        - name: idx_timber_lots_eudr_parcel
+          method: btree
+          columns: [cadastral_parcel_id]
+          where: "cadastral_parcel_id IS NOT NULL"
+          migration:
+            concurrently: true
+      x-db-triggers:
+        - name: trg_timber_lots_updated_at
+          timing: BEFORE
+          events: [UPDATE]
+          for_each: ROW
+          function: set_updated_at()
+      x-db-backfills:
+        - id: backfill_timber_lots_eudr_defaults_v020
+          description: Populate default EUDR metadata marker for existing published lots
+          batch_size: 500
+          sql: |
+            UPDATE "timber_lots"
+            SET "attributes" = jsonb_set(COALESCE("attributes", '{}'::jsonb), '{eudr_ready}', 'false'::jsonb, true)
+            WHERE NOT ("attributes" ? 'eudr_ready')

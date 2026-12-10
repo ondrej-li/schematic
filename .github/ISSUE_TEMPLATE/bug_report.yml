@@ -1,0 +1,42 @@
+name: Bug Report
+description: Report a bug in schematic (CLI or Go library).
+title: "bug: "
+labels: ["type: bug", "status: triage"]
+body:
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Usage Mode
+      description: How are you running schematic?
+      options:
+        - Standalone CLI (cmd/schematic)
+        - Embedded Go Library (github.com/ondrej-li/schematic)
+        - Both
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: A clear, concise description of the bug and what you expected instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Minimal Reproduction
+      description: Include the minimal OpenAPI 3.1 YAML snippet, CLI command, or Go snippet needed to reproduce.
+      render: yaml
+    validations:
+      required: true
+
+  - type: input
+    id: versions
+    attributes:
+      label: Environment Versions
+      description: schematic version, Go version, PostgreSQL & PostGIS version, OS.
+      placeholder: "schematic v0.1.0, Go 1.26, PostgreSQL 17.2 + PostGIS 3.5, Linux"
+    validations:
+      required: true

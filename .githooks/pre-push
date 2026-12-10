@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Local safeguard against accidental direct pushes to main (open a PR instead).
+current_branch="$(git symbolic-ref --short HEAD 2>/dev/null || true)"
+if [ "$current_branch" = "main" ]; then
+  echo "error: direct pushes to 'main' are blocked by .githooks/pre-push; push a feature branch and open a PR." >&2
+  exit 1
+fi
+
+echo "[pre-push] Checking Go formatting (go fmt + gofmt -s)..."
+go fmt ./... >/dev/null
+unformatted="$(gofmt -s -l .)"
+if [ -n "$unformatted" ]; then
+  echo "error: unformatted Go files detected; run 'make fmt':" >&2
+  echo "$unformatted" >&2
+  exit 1
+fi
+if ! git diff --quiet -- '*.go'; then
+  echo "error: 'go fmt ./...' modified Go files; review and commit before pushing." >&2
+  exit 1
+fi
+
+if command -v goimports >/dev/null 2>&1; then
+  echo "[pre-push] Checking goimports..."
+  imp_diff="$(goimports -l .)"
+  if [ -n "$imp_diff" ]; then
+    echo "error: files need goimports; run 'make imports':" >&2
+    echo "$imp_diff" >&2
+    exit 1
+  fi
+fi
+
+echo "[pre-push] Checking go fix..."
+go fix ./...
+if ! git diff --quiet -- '*.go'; then
+  echo "error: 'go fix ./...' modified Go files; review and commit before pushing." >&2
+  exit 1
+fi
+
+echo "[pre-push] Running go vet..."
+go vet ./...
+
+if command -v staticcheck >/dev/null 2>&1; then
+  echo "[pre-push] Running staticcheck..."
+  staticcheck ./...
+fi
+
+if command -v govulncheck >/dev/null 2>&1; then
+  echo "[pre-push] Running govulncheck..."
+  govulncheck ./...
+fi
+
+echo "[pre-push] Running go test..."
+go test ./...
+
+echo "[pre-push] All Go hygiene checks passed."

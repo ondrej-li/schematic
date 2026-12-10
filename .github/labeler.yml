@@ -1,0 +1,49 @@
+"area: cli":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "cmd/schematic/**"
+
+"area: library":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "*.go"
+          - "examples/embedded/**"
+
+"area: openapi":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "openapi/**"
+
+"area: introspect":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "introspect/**"
+
+"area: diff":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "diff/**"
+          - "snapshot/**"
+
+"area: sqlgen":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "sqlgen/**"
+
+"area: runner":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "runner/**"
+
+"area: ci":
+  - changed-files:
+      - any-glob-to-any-file:
+          - ".github/**"
+          - ".goreleaser.yaml"
+          - "Makefile"
+
+"type: docs":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "*.md"
+          - "docs/**"
