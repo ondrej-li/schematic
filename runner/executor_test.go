@@ -2,8 +2,10 @@ package runner_test
 
 import (
 	"context"
+	"database/sql"
 	"io"
 	"log/slog"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/ondrej-li/schematic/diff"
+	"github.com/ondrej-li/schematic/introspect"
 	"github.com/ondrej-li/schematic/runner"
 	"github.com/ondrej-li/schematic/snapshot"
 )
@@ -166,7 +169,7 @@ func TestApplyAdvisoryLockLockRetryAndPhases(t *testing.T) {
 	joined := strings.Join(db.execLog, "\n")
 	for _, want := range []string{
 		"pg_advisory_lock",
-		"SET LOCAL lock_timeout",
+		"set_config('lock_timeout'",
 		"CREATE INDEX CONCURRENTLY",
 		"INSERT INTO schema_backfills",
 		"INSERT INTO schema_releases",
@@ -175,5 +178,112 @@ func TestApplyAdvisoryLockLockRetryAndPhases(t *testing.T) {
 		if !strings.Contains(joined, want) {
 			t.Errorf("execution log missing %q:\n%s", want, joined)
 		}
+	}
+}
+
+func TestSQLiteRunnerLifecycleAndRebuild(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "runner.sqlite")
+	dsn := "sqlite://" + dbPath
+
+	v1 := &snapshot.Snapshot{
+		Dialect: snapshot.DialectSQLite,
+		Release: "v1.0.0",
+		Tables: []snapshot.Table{
+			{
+				Name: "items",
+				Columns: []snapshot.Column{
+					{Name: "id", Type: "integer", Nullable: false, PrimaryKey: true, AutoIncrement: true},
+					{Name: "old_price", Type: "integer", Nullable: false},
+				},
+				Constraints: []snapshot.Constraint{
+					{Name: "pk_items", Type: snapshot.ConstraintPrimaryKey, Columns: []string{"id"}},
+				},
+			},
+		},
+	}
+
+	// 1. Dry-run must NOT mutate the database.
+	planV1 := diff.Compare(snapshot.Empty(), v1)
+	dryRes, err := runner.ApplyToDSN(ctx, dsn, planV1, runner.Options{DryRun: true, Logger: discardLogger()})
+	if err != nil || !dryRes.DryRun {
+		t.Fatalf("dry-run failed: err=%v res=%+v", err, dryRes)
+	}
+
+	// 2. Apply v1 live.
+	resV1, err := runner.ApplyToDSN(ctx, dsn, planV1, runner.Options{Logger: discardLogger()})
+	if err != nil {
+		t.Fatalf("apply sqlite v1 failed: %v", err)
+	}
+	if resV1.ExecutedPhaseA != 1 {
+		t.Fatalf("expected 1 Phase A op, got %+v", resV1)
+	}
+
+	// Seed a row.
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`INSERT INTO items (old_price) VALUES (42)`); err != nil {
+		t.Fatalf("seed row: %v", err)
+	}
+
+	// 3. Evolve v1 -> v2 triggering 12-step table rebuild (rename + widen integer->real + add CHECK + backfill).
+	v2 := &snapshot.Snapshot{
+		Dialect: snapshot.DialectSQLite,
+		Release: "v2.0.0",
+		Tables: []snapshot.Table{
+			{
+				Name: "items",
+				Columns: []snapshot.Column{
+					{Name: "id", Type: "integer", Nullable: false, PrimaryKey: true, AutoIncrement: true},
+					{Name: "price", Type: "real", Nullable: false, RenamedFrom: "old_price"},
+					{Name: "label", Type: "text", Nullable: true},
+				},
+				Constraints: []snapshot.Constraint{
+					{Name: "pk_items", Type: snapshot.ConstraintPrimaryKey, Columns: []string{"id"}},
+					{Name: "chk_items_price", Type: snapshot.ConstraintCheck, Expression: "price >= 0"},
+				},
+				Indexes: []snapshot.Index{
+					{Name: "idx_items_price", Columns: []string{"price"}},
+				},
+				Backfills: []snapshot.Backfill{
+					{ID: "bf_label_v2", SQL: `UPDATE "items" SET "label" = 'migrated' WHERE "label" IS NULL`},
+				},
+			},
+		},
+	}
+
+	liveV1, err := introspect.FromDSN(ctx, dsn, introspect.DefaultOptions())
+	if err != nil {
+		t.Fatalf("introspect v1: %v", err)
+	}
+	planV2 := diff.Compare(liveV1, v2)
+	resV2, err := runner.ApplyToDSN(ctx, dsn, planV2, runner.Options{Strict: true, Logger: discardLogger()})
+	if err != nil {
+		t.Fatalf("apply sqlite v2 rebuild failed: %v", err)
+	}
+	if resV2.ExecutedPhaseA != 1 || resV2.ExecutedPhaseC != 1 {
+		t.Fatalf("unexpected sqlite v2 counts: %+v", resV2)
+	}
+
+	// Verify existing row survived 12-step rebuild and backfill ran.
+	var price float64
+	var label string
+	if err := db.QueryRow(`SELECT price, label FROM items WHERE id = 1`).Scan(&price, &label); err != nil {
+		t.Fatalf("query migrated row: %v", err)
+	}
+	if price != 42 || label != "migrated" {
+		t.Fatalf("unexpected row after rebuild: price=%v label=%q", price, label)
+	}
+
+	// Verify zero drift after rebuild.
+	liveV2, err := introspect.FromDSN(ctx, dsn, introspect.DefaultOptions())
+	if err != nil {
+		t.Fatalf("introspect v2: %v", err)
+	}
+	if drift := diff.Compare(liveV2, v2); !drift.IsEmpty() {
+		t.Fatalf("expected zero drift after sqlite rebuild, got %+v", drift.Operations)
 	}
 }

@@ -125,10 +125,73 @@ func TestPostgresExpressionCanonicalization(t *testing.T) {
 	if got := snapshot.CanonicalCheckExpr("((status = ANY (ARRAY['draft'::text, 'published'::text, 'closed'::text])))"); got != "status IN ('draft', 'published', 'closed')" {
 		t.Fatalf("unexpected CanonicalCheckExpr: %q", got)
 	}
+	if got := snapshot.CanonicalCheckExpr("((label = ANY (ARRAY['a, b'::text, 'c''d'::text])))"); got != "label IN ('a, b', 'c''d')" {
+		t.Fatalf("unexpected CanonicalCheckExpr with commas/quotes: %q", got)
+	}
+	if got := snapshot.CanonicalCheckExpr("(`status` in (_utf8mb4'draft',_utf8mb4'published'))"); got != "status IN ('draft', 'published')" {
+		t.Fatalf("unexpected MySQL CanonicalCheckExpr: %q", got)
+	}
+	wantUnderscore := "road_access_class IN ('forest_truck_40t', 'tractor_trailer', 'pickup_4x4', 'hand_carry')"
+	if got := snapshot.CanonicalCheckExpr(wantUnderscore); got != wantUnderscore {
+		t.Fatalf("CanonicalCheckExpr corrupted underscored literals: got %q, want %q", got, wantUnderscore)
+	}
+	if got := snapshot.CanonicalCheckExpr("(`road_access_class` in (_utf8mb4'forest_truck_40t',_utf8mb4'tractor_trailer',_utf8mb4'pickup_4x4',_utf8mb4'hand_carry'))"); got != wantUnderscore {
+		t.Fatalf("unexpected MySQL CanonicalCheckExpr with underscores: got %q, want %q", got, wantUnderscore)
+	}
 	if got := snapshot.CanonicalWhereExpr("(status = 'published'::text)"); got != "status = 'published'" {
 		t.Fatalf("unexpected CanonicalWhereExpr: %q", got)
 	}
 	if got := snapshot.CanonicalTriggerFunction("public.set_updated_at()"); got != "set_updated_at()" {
 		t.Fatalf("unexpected CanonicalTriggerFunction: %q", got)
+	}
+}
+
+func TestFunctionDigestParityAndDialectTypes(t *testing.T) {
+	sOpenAPI := &snapshot.Snapshot{
+		Source:  snapshot.SourceOpenAPI,
+		Dialect: snapshot.DialectPostgres,
+		Functions: []snapshot.Function{
+			{
+				Name:       "set_updated_at",
+				Schema:     "public",
+				Returns:    "trigger",
+				Language:   "plpgsql",
+				Volatility: "VOLATILE",
+				Body:       "BEGIN\n  NEW.updated_at = now();\n  RETURN NEW;\nEND;",
+			},
+		},
+	}
+	sLive := &snapshot.Snapshot{
+		Source:  snapshot.SourcePostgres,
+		Dialect: snapshot.DialectPostgres,
+		Functions: []snapshot.Function{
+			{
+				Name:       "set_updated_at",
+				Schema:     "public",
+				Returns:    "trigger",
+				Language:   "plpgsql",
+				Volatility: "VOLATILE",
+				Body:       "BEGIN NEW.updated_at = now(); RETURN NEW; END;",
+				Definition: "CREATE OR REPLACE FUNCTION public.set_updated_at() RETURNS trigger LANGUAGE plpgsql AS $function$ BEGIN NEW.updated_at = now(); RETURN NEW; END; $function$",
+			},
+		},
+	}
+	sOpenAPI.Normalize()
+	sLive.Normalize()
+	if sOpenAPI.Digest != sLive.Digest {
+		t.Fatalf("expected identical digest for OpenAPI vs live Postgres function: %s != %s", sOpenAPI.Digest, sLive.Digest)
+	}
+
+	if got := snapshot.CanonicalTypeForDialect(snapshot.DialectMySQL, "int(11)"); got != "int" {
+		t.Fatalf("expected mysql int(11) -> int, got %q", got)
+	}
+	if got := snapshot.CanonicalTypeForDialect(snapshot.DialectMySQL, "tinyint(1)"); got != "boolean" {
+		t.Fatalf("expected mysql tinyint(1) -> boolean, got %q", got)
+	}
+	if got := snapshot.CanonicalTypeForDialect(snapshot.DialectSQLite, "BIGINT"); got != "integer" {
+		t.Fatalf("expected sqlite BIGINT -> integer, got %q", got)
+	}
+	if got := snapshot.CanonicalTypeForDialect(snapshot.DialectPostgres, "character varying(120)"); got != "varchar(120)" {
+		t.Fatalf("expected postgres character varying(120) -> varchar(120), got %q", got)
 	}
 }

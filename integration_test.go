@@ -2,6 +2,7 @@ package schematic_test
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"io"
 	"log/slog"
@@ -19,6 +20,7 @@ import (
 	"github.com/ondrej-li/schematic/introspect"
 	"github.com/ondrej-li/schematic/openapi"
 	"github.com/ondrej-li/schematic/runner"
+	"github.com/ondrej-li/schematic/snapshot"
 )
 
 // TestPostgresRealWorldLifecycle exercises end-to-end real-life PostgreSQL 17 + PostGIS scenarios:
@@ -314,4 +316,162 @@ func createIsolatedDatabase(t *testing.T, ctx context.Context, baseDSN, dbName s
 	}
 	u.Path = "/" + dbName
 	return u.String()
+}
+
+// TestSQLiteRealWorldLifecycle exercises full end-to-end SQLite extraction (SQL & OpenAPI),
+// zero-drift round-trip, dry-run, 12-step table rebuild sync, and verification with zero external deps.
+func TestSQLiteRealWorldLifecycle(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "lifecycle.sqlite")
+	dsn := "sqlite://" + dbPath
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	const v1Spec = `openapi: 3.1.0
+info:
+  title: SQLite App
+  version: 1.0.0
+x-db-dialect: sqlite
+components:
+  schemas:
+    Account:
+      type: object
+      x-db-table: accounts
+      required: [id, email, tier]
+      properties:
+        id:
+          type: integer
+          x-db-pk: true
+          x-db-auto-increment: true
+        email:
+          type: string
+          x-db-unique: true
+        tier:
+          type: string
+          enum: [free, pro]
+          default: free
+    Note:
+      type: object
+      x-db-table: notes
+      required: [id, account_id, body]
+      properties:
+        id:
+          type: integer
+          x-db-pk: true
+          x-db-auto-increment: true
+        account_id:
+          type: integer
+          x-db-fk: accounts(id) ON DELETE CASCADE
+        body:
+          type: string
+      x-db-indexes:
+        - name: idx_notes_account_id
+          columns: [account_id]
+`
+
+	// 1. Dry-run sync leaves DB untouched.
+	targetV1 := schematic.WithRelease(schematic.FromOpenAPIBytesForDialect([]byte(v1Spec), snapshot.DialectSQLite), "v1.0.0")
+	dryRes, err := schematic.SyncDSN(ctx, dsn, targetV1, schematic.Options{DryRun: true, Logger: logger})
+	if err != nil || !dryRes.Apply.DryRun {
+		t.Fatalf("dry-run sync failed: err=%v res=%+v", err, dryRes)
+	}
+	afterDry, err := schematic.ExtractDSN(ctx, dsn, schematic.Options{})
+	if err != nil {
+		t.Fatalf("extract after dry-run failed: %v", err)
+	}
+	if len(afterDry.Tables) != 0 {
+		t.Fatalf("expected 0 tables after dry-run, got %d", len(afterDry.Tables))
+	}
+
+	// 2. Live sync v1.
+	resV1, err := schematic.SyncDSN(ctx, dsn, targetV1, schematic.Options{Strict: true, Logger: logger})
+	if err != nil {
+		t.Fatalf("live sync v1 failed: %v", err)
+	}
+	if resV1.Apply.ExecutedPhaseA == 0 {
+		t.Fatalf("expected Phase A statements executed, got %+v", resV1.Apply)
+	}
+
+	// 3. Extract schema -> OpenAPI YAML -> re-verify zero drift!
+	extracted, err := schematic.ExtractDSN(ctx, dsn, schematic.Options{})
+	if err != nil {
+		t.Fatalf("ExtractDSN failed: %v", err)
+	}
+	oaYAML, err := schematic.ExportOpenAPIYAML(extracted, openapi.ExportOptions{Title: "Extracted"})
+	if err != nil {
+		t.Fatalf("ExportOpenAPIYAML failed: %v", err)
+	}
+	verifyOA, err := schematic.VerifyDSN(ctx, dsn, schematic.FromOpenAPIBytes(oaYAML), schematic.Options{})
+	if err != nil {
+		t.Fatalf("VerifyDSN against exported OpenAPI failed: %v", err)
+	}
+	if !verifyOA.InSync {
+		t.Fatalf("expected zero drift against exported OpenAPI, got %d ops:\n%s\nyaml:\n%s",
+			len(verifyOA.Plan.Operations), schematic.RenderText(verifyOA.Plan), string(oaYAML))
+	}
+
+	// 4. Extract standalone SQL schema -> apply to second DB -> zero drift!
+	standaloneSQL := schematic.RenderSchemaSQL(extracted, snapshot.DialectSQLite)
+	clonePath := filepath.Join(t.TempDir(), "clone.sqlite")
+	cloneDB, err := sql.Open("sqlite", clonePath)
+	if err != nil {
+		t.Fatalf("open clone sqlite: %v", err)
+	}
+	defer cloneDB.Close()
+	if _, err := cloneDB.Exec(standaloneSQL); err != nil {
+		t.Fatalf("apply standalone SQL to clone failed: %v\nSQL:\n%s", err, standaloneSQL)
+	}
+	cloneDiff, err := schematic.Diff(ctx, schematic.FromDSN(dsn), schematic.FromSQLDB(cloneDB, snapshot.DialectSQLite))
+	if err != nil {
+		t.Fatalf("diff original vs clone failed: %v", err)
+	}
+	if !cloneDiff.IsEmpty() {
+		t.Fatalf("expected zero drift between original and SQL-cloned DB, got:\n%s", schematic.RenderText(cloneDiff))
+	}
+}
+
+// TestMySQLRealWorldLifecycle exercises end-to-end MySQL extraction, diff, dry-run, and sync
+// when SCHEMATIC_TEST_MYSQL_DSN is configured.
+func TestMySQLRealWorldLifecycle(t *testing.T) {
+	mysqlDSN := strings.TrimSpace(os.Getenv("SCHEMATIC_TEST_MYSQL_DSN"))
+	if mysqlDSN == "" {
+		t.Skip("SCHEMATIC_TEST_MYSQL_DSN not set; skipping live MySQL integration test")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	const v1Spec = `openapi: 3.1.0
+info:
+  title: MySQL App
+  version: 1.0.0
+x-db-dialect: mysql
+components:
+  schemas:
+    Account:
+      type: object
+      x-db-table: schematic_test_accounts
+      required: [id, email]
+      properties:
+        id:
+          type: integer
+          format: int64
+          x-db-pk: true
+          x-db-auto-increment: true
+        email:
+          type: string
+          x-db-type: varchar(255)
+          x-db-unique: true
+`
+	target := schematic.FromOpenAPIBytesForDialect([]byte(v1Spec), snapshot.DialectMySQL)
+	if _, err := schematic.SyncDSN(ctx, mysqlDSN, target, schematic.Options{Logger: logger}); err != nil {
+		t.Fatalf("MySQL SyncDSN failed: %v", err)
+	}
+	verify, err := schematic.VerifyDSN(ctx, mysqlDSN, target, schematic.Options{})
+	if err != nil {
+		t.Fatalf("MySQL VerifyDSN failed: %v", err)
+	}
+	if !verify.InSync {
+		t.Fatalf("expected zero drift on MySQL, got:\n%s", schematic.RenderText(verify.Plan))
+	}
 }

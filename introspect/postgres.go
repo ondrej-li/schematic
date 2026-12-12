@@ -11,33 +11,13 @@ import (
 	"github.com/ondrej-li/schematic/snapshot"
 )
 
-// Options configures PostgreSQL pg_catalog introspection.
-type Options struct {
-	Schema        string
-	ExcludeTables map[string]bool
-}
-
-// DefaultOptions returns introspection defaults for the public schema,
-// excluding PostGIS system tables and schematic metadata tables.
-func DefaultOptions() Options {
-	return Options{
-		Schema: "public",
-		ExcludeTables: map[string]bool{
-			"spatial_ref_sys":   true,
-			"schema_releases":   true,
-			"schema_backfills":  true,
-			"data_sync_history": true,
-		},
-	}
-}
-
 // Queryer abstracts pgx.Conn / pgx.Tx for testability.
 type Queryer interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }
 
-// FromDSN connects to PostgreSQL via dsn, introspects pg_catalog, and returns a normalized Snapshot.
-func FromDSN(ctx context.Context, dsn string, opts Options) (*snapshot.Snapshot, error) {
+// FromPostgresDSN connects to PostgreSQL via dsn, introspects pg_catalog, and returns a normalized Snapshot.
+func FromPostgresDSN(ctx context.Context, dsn string, opts Options) (*snapshot.Snapshot, error) {
 	conn, err := pgx.Connect(ctx, dsn)
 	if err != nil {
 		return nil, fmt.Errorf("connect postgres: %w", err)
@@ -57,6 +37,7 @@ func FromConn(ctx context.Context, q Queryer, opts Options) (*snapshot.Snapshot,
 
 	snap := &snapshot.Snapshot{
 		FormatVersion: snapshot.CurrentFormatVersion,
+		Dialect:       snapshot.DialectPostgres,
 		Source:        snapshot.SourcePostgres,
 		CreatedAt:     time.Now().UTC(),
 	}
@@ -79,7 +60,7 @@ func FromConn(ctx context.Context, q Queryer, opts Options) (*snapshot.Snapshot,
 	}
 	snap.Tables = tables
 
-	backfills, err := queryAppliedBackfills(ctx, q)
+	backfills, err := queryAppliedBackfills(ctx, q, opts.Schema)
 	if err != nil {
 		return nil, err
 	}
@@ -274,6 +255,7 @@ func queryConstraints(ctx context.Context, q Queryer, tableOID uint32) ([]snapsh
 				JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = u.attnum
 				ORDER BY u.ord
 			), '{}'),
+			COALESCE(refn.nspname, ''),
 			COALESCE(refc.relname, ''),
 			COALESCE(ARRAY(
 				SELECT a.attname
@@ -287,6 +269,7 @@ func queryConstraints(ctx context.Context, q Queryer, tableOID uint32) ([]snapsh
 			NOT con.convalidated
 		FROM pg_constraint con
 		LEFT JOIN pg_class refc ON refc.oid = con.confrelid
+		LEFT JOIN pg_namespace refn ON refn.oid = refc.relnamespace
 		WHERE con.conrelid = $1
 		  AND con.contype IN ('p', 'u', 'f', 'c')
 		ORDER BY con.conname`
@@ -302,11 +285,11 @@ func queryConstraints(ctx context.Context, q Queryer, tableOID uint32) ([]snapsh
 
 	for rows.Next() {
 		var (
-			name, contype, refTable, delType, updType, def string
-			cols, refCols                                  []string
-			notValid                                       bool
+			name, contype, refSchema, refTable, delType, updType, def string
+			cols, refCols                                             []string
+			notValid                                                  bool
 		)
-		if err := rows.Scan(&name, &contype, &cols, &refTable, &refCols, &delType, &updType, &def, &notValid); err != nil {
+		if err := rows.Scan(&name, &contype, &cols, &refSchema, &refTable, &refCols, &delType, &updType, &def, &notValid); err != nil {
 			return nil, nil, fmt.Errorf("scan pg_constraint: %w", err)
 		}
 
@@ -325,6 +308,9 @@ func queryConstraints(ctx context.Context, q Queryer, tableOID uint32) ([]snapsh
 			c.Type = snapshot.ConstraintUnique
 		case "f":
 			c.Type = snapshot.ConstraintForeignKey
+			if refSchema != "" && refSchema != "public" {
+				c.RefSchema = refSchema
+			}
 			c.RefTable = refTable
 			c.RefColumns = refCols
 			c.OnDelete = decodeFKAction(delType)
@@ -424,14 +410,14 @@ func ParseTriggerDef(name, def string) snapshot.Trigger {
 	return tr
 }
 
-func queryAppliedBackfills(ctx context.Context, q Queryer) ([]string, error) {
+func queryAppliedBackfills(ctx context.Context, q Queryer, schema string) ([]string, error) {
 	const checkSQL = `
 		SELECT EXISTS (
 			SELECT 1 FROM pg_class c
 			JOIN pg_namespace n ON n.oid = c.relnamespace
-			WHERE n.nspname = 'public' AND c.relname = 'schema_backfills'
+			WHERE n.nspname = $1 AND c.relname = 'schema_backfills'
 		)`
-	rows, err := q.Query(ctx, checkSQL)
+	rows, err := q.Query(ctx, checkSQL, schema)
 	if err != nil {
 		return nil, nil // non-fatal if mock or restricted catalog
 	}
@@ -444,7 +430,8 @@ func queryAppliedBackfills(ctx context.Context, q Queryer) ([]string, error) {
 		return nil, nil
 	}
 
-	bRows, err := q.Query(ctx, `SELECT id FROM schema_backfills ORDER BY id`)
+	quotedSchema := `"` + strings.ReplaceAll(schema, `"`, `""`) + `"`
+	bRows, err := q.Query(ctx, fmt.Sprintf(`SELECT id FROM %s."schema_backfills" ORDER BY id`, quotedSchema))
 	if err != nil {
 		return nil, fmt.Errorf("introspect schema_backfills: %w", err)
 	}
