@@ -415,7 +415,7 @@ func parseEnumCheckExpr(expr string) (string, []any, bool) {
 			unquoted := strings.ReplaceAll(item[1:len(item)-1], "''", "'")
 			vals = append(vals, unquoted)
 		} else if iv, err := strconv.ParseInt(item, 10, 64); err == nil {
-			vals = append(vals, int(iv))
+			vals = append(vals, iv)
 		} else if fv, err := strconv.ParseFloat(item, 64); err == nil {
 			vals = append(vals, fv)
 		} else {

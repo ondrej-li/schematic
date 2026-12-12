@@ -1,5 +1,13 @@
 # schematic
 
+[![CI](https://github.com/ondrej-li/schematic/actions/workflows/ci.yml/badge.svg)](https://github.com/ondrej-li/schematic/actions/workflows/ci.yml)
+[![CodeQL](https://github.com/ondrej-li/schematic/actions/workflows/codeql.yml/badge.svg)](https://github.com/ondrej-li/schematic/actions/workflows/codeql.yml)
+[![Go Reference](https://pkg.go.dev/badge/github.com/ondrej-li/schematic.svg)](https://pkg.go.dev/github.com/ondrej-li/schematic)
+[![Go Report Card](https://goreportcard.com/badge/github.com/ondrej-li/schematic)](https://goreportcard.com/report/github.com/ondrej-li/schematic)
+[![Release](https://img.shields.io/github/v/release/ondrej-li/schematic)](https://github.com/ondrej-li/schematic/releases)
+[![Go Version](https://img.shields.io/github/go-mod/go-version/ondrej-li/schematic)](go.mod)
+[![License: MIT](https://img.shields.io/github/license/ondrej-li/schematic)](LICENSE)
+
 **Snapshot-driven, multi-database (PostgreSQL/PostGIS, MySQL, SQLite) schema extraction, diff, and live-safe synchronization engine with bidirectional OpenAPI 3.1 support.**
 
 `schematic` bridges live databases and OpenAPI 3.1 specifications (`x-db-*` extensions) without handwritten migration files:
@@ -158,6 +166,14 @@ SCHEMATIC_TEST_DATABASE_URL="postgres://postgres:postgres@127.0.0.1:5432/postgre
 # Run live MySQL integration tests
 SCHEMATIC_TEST_MYSQL_DSN="mysql://root:root@127.0.0.1:3306/schematic_test" \
   go test -race -v ./...
+
+# Run all local hygiene checks (fmt, imports, fix, vet, staticcheck, govulncheck, test, build)
+make check
 ```
 
-Licensed under the [MIT License](LICENSE).
+## Contributing, Security & License
+
+- Contributions are welcome — please read [CONTRIBUTING.md](CONTRIBUTING.md) and our [Code of Conduct](CODE_OF_CONDUCT.md).
+- Release history is tracked in [CHANGELOG.md](CHANGELOG.md).
+- To report a security issue privately, see [SECURITY.md](SECURITY.md).
+- Licensed under the [MIT License](LICENSE).

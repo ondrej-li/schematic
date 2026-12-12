@@ -17,7 +17,7 @@ Instead, please report them privately using GitHub's **Private Vulnerability Rep
 
 When reporting a vulnerability, please include:
 - A clear description of the issue and potential impact (e.g., SQL injection in DDL generation, advisory lock bypass, unintended destructive execution).
-- Minimal steps to reproduce (OpenAPI spec snippet, PostgreSQL version, CLI flags or Go snippet).
+- Minimal steps to reproduce (OpenAPI spec snippet, database engine & version, CLI flags or Go snippet).
 - Any suggested fix or mitigation if known.
 
 ### Response Timeline

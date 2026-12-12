@@ -454,8 +454,8 @@ func CanonicalWhereExpr(raw string) string {
 // and MySQL's backtick/charset-prefixed rewrites.
 func CanonicalCheckExpr(raw string) string {
 	s := CanonicalWhereExpr(raw)
-	// Strip MySQL charset prefixes like _utf8mb4'draft' -> 'draft'
-	s = mysqlCharsetPrefixRe.ReplaceAllString(s, "'")
+	// Strip MySQL charset prefixes like _utf8mb4'draft' -> 'draft' without altering quoted literals.
+	s = stripMySQLCharsetPrefixes(s)
 	if col, rest, ok := strings.Cut(s, " = ANY (ARRAY["); ok && strings.HasSuffix(rest, "])") {
 		inner := strings.TrimSuffix(rest, "])")
 		parts := splitSQLList(inner)
@@ -471,7 +471,55 @@ func CanonicalCheckExpr(raw string) string {
 	return s
 }
 
-var mysqlCharsetPrefixRe = regexp.MustCompile(`_[a-zA-Z0-9]+'`)
+// stripMySQLCharsetPrefixes removes MySQL character set introducers such as
+// _utf8mb4'value' -> 'value' while leaving underscores inside single-quoted literals untouched.
+func stripMySQLCharsetPrefixes(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	inQuote := false
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if inQuote {
+			b.WriteByte(ch)
+			if ch == '\'' {
+				if i+1 < len(s) && s[i+1] == '\'' {
+					b.WriteByte(s[i+1])
+					i++
+				} else {
+					inQuote = false
+				}
+			}
+			continue
+		}
+		if ch == '\'' {
+			inQuote = true
+			b.WriteByte(ch)
+			continue
+		}
+		if ch == '_' && (i == 0 || !isIdentByte(s[i-1])) {
+			j := i + 1
+			for j < len(s) && isAlnumByte(s[j]) {
+				j++
+			}
+			if j > i+1 && j < len(s) && s[j] == '\'' {
+				inQuote = true
+				b.WriteByte('\'')
+				i = j
+				continue
+			}
+		}
+		b.WriteByte(ch)
+	}
+	return b.String()
+}
+
+func isAlnumByte(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+}
+
+func isIdentByte(c byte) bool {
+	return isAlnumByte(c) || c == '_'
+}
 
 func findCaseInsensitiveKeyword(s, kw string) int {
 	return strings.Index(strings.ToLower(s), strings.ToLower(kw))

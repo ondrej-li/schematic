@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   go-check:
-    name: Go Hygiene, Unit & Live PostGIS Tests
+    name: Go Hygiene, Unit & Live DB Tests
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -31,12 +31,24 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: schematic_ci_password
+          MYSQL_DATABASE: schematic_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -u root -pschematic_ci_password"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 15
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version: "1.26.x"
           check-latest: true
@@ -81,9 +93,10 @@ jobs:
       - name: Run govulncheck
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...
 
-      - name: Run unit & live PostgreSQL/PostGIS integration tests
+      - name: Run unit & live PostgreSQL/MySQL/SQLite integration tests
         env:
           SCHEMATIC_TEST_DATABASE_URL: postgres://schematic:schematic_ci_password@127.0.0.1:5432/postgres?sslmode=disable
+          SCHEMATIC_TEST_MYSQL_DSN: mysql://root:schematic_ci_password@127.0.0.1:3306/schematic_test
         run: |
           go test -race -coverprofile=coverage.out -v ./...
           go tool cover -func=coverage.out

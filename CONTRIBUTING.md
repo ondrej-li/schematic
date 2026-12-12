@@ -4,8 +4,8 @@ Thank you for your interest in contributing to `schematic`!
 
 ## Development Prerequisites
 
-- **Go 1.25+** (CI runs the latest patched Go 1.26.x toolchain)
-- **PostgreSQL 17 + PostGIS 3.5** (optional for unit tests; required for live integration tests)
+- **Go 1.26+** (CI runs the latest patched Go 1.26.x toolchain)
+- **PostgreSQL 17 + PostGIS 3.5** and/or **MySQL 8.4** (optional; SQLite live integration tests run out of the box with zero setup)
 - `make` (optional convenience wrapper)
 
 ## Local Setup
@@ -36,7 +36,7 @@ Thank you for your interest in contributing to `schematic`!
 - **Zero unnecessary dependencies:** Keep `go.mod` minimal and strictly permissively licensed (MIT, Apache-2.0, BSD-2/3-Clause).
 - **Formatting & Linting:** All code must pass `gofmt -s`, `goimports`, `go fix`, `go vet`, `staticcheck`, and `govulncheck`.
 - **Two-mode parity:** Any new core capability should live in `github.com/ondrej-li/schematic` (embeddable library) first, with `cmd/schematic` (standalone CLI) acting as a thin wrapper.
-- **Tests:** Every bug fix or feature must include unit tests (and live PostgreSQL integration tests when touching SQL generation, introspection, or execution).
+- **Tests:** Every bug fix or feature must include unit tests (and live PostgreSQL/MySQL/SQLite integration tests when touching SQL generation, introspection, or execution).
 
 ## Commit & PR Conventions
 

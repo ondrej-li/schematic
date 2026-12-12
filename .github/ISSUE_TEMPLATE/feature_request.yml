@@ -18,7 +18,7 @@ body:
     id: problem
     attributes:
       label: Problem Statement
-      description: What workflow or PostgreSQL/OpenAPI scenario is difficult or unsupported today?
+      description: What workflow or PostgreSQL/MySQL/SQLite/OpenAPI scenario is difficult or unsupported today?
     validations:
       required: true
 

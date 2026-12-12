@@ -131,6 +131,13 @@ func TestPostgresExpressionCanonicalization(t *testing.T) {
 	if got := snapshot.CanonicalCheckExpr("(`status` in (_utf8mb4'draft',_utf8mb4'published'))"); got != "status IN ('draft', 'published')" {
 		t.Fatalf("unexpected MySQL CanonicalCheckExpr: %q", got)
 	}
+	wantUnderscore := "road_access_class IN ('forest_truck_40t', 'tractor_trailer', 'pickup_4x4', 'hand_carry')"
+	if got := snapshot.CanonicalCheckExpr(wantUnderscore); got != wantUnderscore {
+		t.Fatalf("CanonicalCheckExpr corrupted underscored literals: got %q, want %q", got, wantUnderscore)
+	}
+	if got := snapshot.CanonicalCheckExpr("(`road_access_class` in (_utf8mb4'forest_truck_40t',_utf8mb4'tractor_trailer',_utf8mb4'pickup_4x4',_utf8mb4'hand_carry'))"); got != wantUnderscore {
+		t.Fatalf("unexpected MySQL CanonicalCheckExpr with underscores: got %q, want %q", got, wantUnderscore)
+	}
 	if got := snapshot.CanonicalWhereExpr("(status = 'published'::text)"); got != "status = 'published'" {
 		t.Fatalf("unexpected CanonicalWhereExpr: %q", got)
 	}
