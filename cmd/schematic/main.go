@@ -61,16 +61,20 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 
 	var err error
 	switch cmd {
-	case "snapshot":
-		err = runSnapshot(ctx, rest, stdout, stderr, logger)
+	case "extract":
+		err = runExtract(ctx, rest, stdout, stderr, logger)
 	case "diff":
 		err = runDiff(ctx, rest, stdout, stderr, logger)
-	case "release":
-		err = runRelease(ctx, rest, stdout, stderr, logger)
+	case "sync":
+		err = runApply(ctx, "sync", rest, stdout, stderr, logger)
 	case "apply":
-		err = runApply(ctx, rest, stdout, stderr, logger)
+		err = runApply(ctx, "apply", rest, stdout, stderr, logger)
 	case "verify":
 		err = runVerify(ctx, rest, stdout, stderr, logger)
+	case "snapshot":
+		err = runSnapshot(ctx, rest, stdout, stderr, logger)
+	case "release":
+		err = runRelease(ctx, rest, stdout, stderr, logger)
 	case "version", "--version", "-v":
 		fmt.Fprintf(stdout, "schematic %s\n", resolveVersion())
 		return 0
@@ -99,18 +103,20 @@ func newLogger(w io.Writer, format string) *slog.Logger {
 }
 
 func printUsage(w io.Writer) {
-	fmt.Fprint(w, `schematic — OpenAPI 3.1 to PostgreSQL/PostGIS snapshot diff & migration tool
+	fmt.Fprint(w, `schematic — Multi-database (PostgreSQL, MySQL, SQLite) schema extraction, diff & sync tool
 
 Usage:
   schematic [--log-format text|json] <command> [flags]
 
 Commands:
+  extract          Extract a live PostgreSQL, MySQL, or SQLite schema as SQL, OpenAPI 3.1, or JSON
+  diff             Compare two schemas (empty, live DB, OpenAPI spec, or snapshot) and emit SQL/JSON/text
+  sync             Diff live DB against target and apply safely (DRY-RUN BY DEFAULT; pass --execute to apply)
+  apply            Alias for sync (DRY-RUN BY DEFAULT; pass --execute to apply)
+  verify           Compare a live database schema against a target snapshot or OpenAPI spec
   snapshot build   Compile an OpenAPI 3.1 spec into a canonical snapshot JSON
-  snapshot pull    Introspect a live PostgreSQL/PostGIS database into a snapshot JSON
-  diff             Compare two snapshots (file, OpenAPI spec, empty, or live DB) and emit SQL/JSON/text
+  snapshot pull    Introspect a live database into a canonical snapshot JSON
   release          Cut a new versioned release snapshot + SQL diff script in a snapshots directory
-  apply            Replay a migration plan safely against PostgreSQL (advisory lock, Phase A/B/C, dry-run)
-  verify           Compare live PostgreSQL schema against a target snapshot or OpenAPI spec
   version          Print CLI version
 
 Run 'schematic <command> --help' for command-specific flags.

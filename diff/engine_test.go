@@ -50,8 +50,8 @@ func TestKitchensinkInitialReleaseOrderingAndPhases(t *testing.T) {
 		`CREATE TABLE "users"`,
 		`CREATE TABLE "timber_lots"`,
 		`geography(Point, 4326)`,
-		`CREATE INDEX CONCURRENTLY IF NOT EXISTS "idx_timber_lots_location_gist" ON "timber_lots" USING gist (location_point);`,
-		`CREATE INDEX CONCURRENTLY IF NOT EXISTS "idx_timber_lots_published_created" ON "timber_lots" (created_at) WHERE (status = 'published');`,
+		`CREATE INDEX CONCURRENTLY IF NOT EXISTS "idx_timber_lots_location_gist" ON "timber_lots" USING gist ("location_point");`,
+		`CREATE INDEX CONCURRENTLY IF NOT EXISTS "idx_timber_lots_published_created" ON "timber_lots" ("created_at") WHERE (status = 'published');`,
 	} {
 		if !strings.Contains(sqlText, want) {
 			t.Errorf("rendered SQL missing expected fragment:\n  want: %s\n  sql:\n%s", want, sqlText)
@@ -110,7 +110,7 @@ func TestKitchensinkV1ToV2Evolution(t *testing.T) {
 	if !plan.HasDestructive() {
 		t.Fatal("expected destructive op for dropped deprecated_note column")
 	}
-	if !strings.Contains(sqlText, `ALTER TABLE "timber_lots" DROP COLUMN "deprecated_note";`) {
+	if !strings.Contains(sqlText, `ALTER TABLE "timber_lots" DROP COLUMN IF EXISTS "deprecated_note";`) {
 		t.Errorf("expected DROP COLUMN in SQL:\n%s", sqlText)
 	}
 
@@ -188,5 +188,115 @@ func TestInvalidIndexCleanupAndTypeSafety(t *testing.T) {
 	}
 	if diff.IsSafeTypeWidening("bigint", "integer") || diff.IsSafeTypeWidening("text", "uuid") {
 		t.Fatal("expected narrowing/incompatible conversions to be unsafe")
+	}
+}
+
+func TestDiffCorrectnessRegressions(t *testing.T) {
+	// 1. Non-concurrent index rebuild must schedule DROP INDEX in Phase A BEFORE CREATE INDEX in Phase A.
+	from := &snapshot.Snapshot{
+		Dialect: snapshot.DialectPostgres,
+		Tables: []snapshot.Table{
+			{
+				Name:    "items",
+				Columns: []snapshot.Column{{Name: "id", Type: "integer", PrimaryKey: true}, {Name: "code", Type: "text"}},
+				Indexes: []snapshot.Index{{Name: "idx_items_code", Columns: []string{"code"}, Unique: false, Concurrently: false}},
+			},
+		},
+	}
+	to := &snapshot.Snapshot{
+		Dialect: snapshot.DialectPostgres,
+		Tables: []snapshot.Table{
+			{
+				Name:    "items",
+				Columns: []snapshot.Column{{Name: "id", Type: "integer", PrimaryKey: true}, {Name: "code", Type: "text"}},
+				Indexes: []snapshot.Index{{Name: "idx_items_code", Columns: []string{"code"}, Unique: true, Concurrently: false}},
+			},
+		},
+	}
+	plan := diff.Compare(from, to)
+	phaseA := plan.OpsByPhase(diff.PhaseA)
+	if len(phaseA) != 2 || phaseA[0].Kind != diff.OpDropIndex || phaseA[1].Kind != diff.OpCreateIndex {
+		t.Fatalf("expected non-concurrent index rebuild to emit Phase A DROP then Phase A CREATE, got phaseA=%+v phaseB=%+v",
+			phaseA, plan.OpsByPhase(diff.PhaseB))
+	}
+
+	// 2. Dropped tables must be ordered in reverse FK dependency order (child before parent).
+	dropPlan := diff.Compare(&snapshot.Snapshot{
+		Dialect: snapshot.DialectPostgres,
+		Tables: []snapshot.Table{
+			{
+				Name:    "a_parent",
+				Columns: []snapshot.Column{{Name: "id", Type: "integer", PrimaryKey: true}},
+			},
+			{
+				Name:    "z_child",
+				Columns: []snapshot.Column{{Name: "id", Type: "integer", PrimaryKey: true}, {Name: "parent_id", Type: "integer"}},
+				Constraints: []snapshot.Constraint{
+					{Name: "fk_child_parent", Type: snapshot.ConstraintForeignKey, Columns: []string{"parent_id"}, RefTable: "a_parent", RefColumns: []string{"id"}},
+				},
+			},
+		},
+	}, snapshot.Empty())
+	var dropOrder []string
+	for _, op := range dropPlan.Operations {
+		if op.Kind == diff.OpDropTable {
+			dropOrder = append(dropOrder, op.Table)
+		}
+	}
+	if len(dropOrder) != 2 || dropOrder[0] != "z_child" || dropOrder[1] != "a_parent" {
+		t.Fatalf("expected child dropped before parent, got %v", dropOrder)
+	}
+
+	// 3. Tightening nullable -> NOT NULL and adding NOT NULL without default must be marked destructive.
+	tightenPlan := diff.Compare(&snapshot.Snapshot{
+		Dialect: snapshot.DialectPostgres,
+		Tables: []snapshot.Table{{
+			Name:    "t",
+			Columns: []snapshot.Column{{Name: "id", Type: "integer", PrimaryKey: true}, {Name: "bio", Type: "text", Nullable: true}},
+		}},
+	}, &snapshot.Snapshot{
+		Dialect: snapshot.DialectPostgres,
+		Tables: []snapshot.Table{{
+			Name: "t",
+			Columns: []snapshot.Column{
+				{Name: "id", Type: "integer", PrimaryKey: true},
+				{Name: "bio", Type: "text", Nullable: false},
+				{Name: "required_no_default", Type: "text", Nullable: false},
+			},
+		}},
+	})
+	if !tightenPlan.HasDestructive() {
+		t.Fatalf("expected NOT NULL tightening / add NOT NULL without default to be marked destructive: %+v", tightenPlan.Operations)
+	}
+
+	// 4. Replacing a PK marks BOTH drop and paired add as destructive so skipping doesn't crash.
+	pkPlan := diff.Compare(&snapshot.Snapshot{
+		Dialect: snapshot.DialectPostgres,
+		Tables: []snapshot.Table{{
+			Name:        "t",
+			Columns:     []snapshot.Column{{Name: "a", Type: "integer", PrimaryKey: true}, {Name: "b", Type: "integer"}},
+			Constraints: []snapshot.Constraint{{Name: "pk_t", Type: snapshot.ConstraintPrimaryKey, Columns: []string{"a"}}},
+		}},
+	}, &snapshot.Snapshot{
+		Dialect: snapshot.DialectPostgres,
+		Tables: []snapshot.Table{{
+			Name:        "t",
+			Columns:     []snapshot.Column{{Name: "a", Type: "integer", PrimaryKey: true}, {Name: "b", Type: "integer", PrimaryKey: true}},
+			Constraints: []snapshot.Constraint{{Name: "pk_t", Type: snapshot.ConstraintPrimaryKey, Columns: []string{"a", "b"}}},
+		}},
+	})
+	for _, op := range pkPlan.Operations {
+		if (op.Kind == diff.OpDropConstraint || op.Kind == diff.OpAddConstraint) && !op.Destructive {
+			t.Fatalf("expected paired PK replacement op %s to be marked destructive", op.Kind)
+		}
+	}
+
+	// 5. Backfill DependsOn topological sorting.
+	orderedBF := diff.OrderBackfills([]snapshot.Backfill{
+		{ID: "a_second", DependsOn: []string{"z_first"}, SQL: "SELECT 2"},
+		{ID: "z_first", SQL: "SELECT 1"},
+	})
+	if len(orderedBF) != 2 || orderedBF[0].ID != "z_first" || orderedBF[1].ID != "a_second" {
+		t.Fatalf("expected z_first before a_second, got %+v", orderedBF)
 	}
 }

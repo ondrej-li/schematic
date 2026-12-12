@@ -50,7 +50,7 @@ func ParseBytes(data []byte) (*Snapshot, error) {
 	return &s, nil
 }
 
-// Save normalizes and writes a snapshot as pretty-printed JSON to disk.
+// Save normalizes and writes a snapshot atomically as pretty-printed JSON to disk.
 func Save(path string, s *Snapshot) error {
 	s.Normalize()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -61,7 +61,7 @@ func Save(path string, s *Snapshot) error {
 		return fmt.Errorf("marshal snapshot: %w", err)
 	}
 	b = append(b, '\n')
-	if err := os.WriteFile(path, b, 0o644); err != nil {
+	if err := writeFileAtomic(path, b, 0o644); err != nil {
 		return fmt.Errorf("write snapshot %s: %w", path, err)
 	}
 	return nil
@@ -95,9 +95,45 @@ func SaveManifest(dir string, m *Manifest) error {
 	}
 	b = append(b, '\n')
 	path := filepath.Join(dir, ManifestFilename)
-	if err := os.WriteFile(path, b, 0o644); err != nil {
+	if err := writeFileAtomic(path, b, 0o644); err != nil {
 		return fmt.Errorf("write manifest %s: %w", path, err)
 	}
+	return nil
+}
+
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".schematic-tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	cleanup = false
 	return nil
 }
 

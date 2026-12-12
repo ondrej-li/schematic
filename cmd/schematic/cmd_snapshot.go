@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"strings"
 
 	"github.com/ondrej-li/schematic"
 	"github.com/ondrej-li/schematic/introspect"
@@ -33,6 +34,7 @@ func runSnapshotBuild(ctx context.Context, args []string, stdout, stderr io.Writ
 	fs := flag.NewFlagSet("snapshot build", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	specPath := fs.String("spec", "", "Path to master.openapi.yaml (required)")
+	dialectFlag := fs.String("dialect", "", "Target SQL dialect: postgres | mysql | sqlite (default: postgres or x-db-dialect)")
 	release := fs.String("release", "", "Optional release tag to stamp onto the snapshot")
 	outPath := fs.String("out", "", "Output snapshot JSON file (default: stdout)")
 	if err := fs.Parse(args); err != nil {
@@ -42,7 +44,18 @@ func runSnapshotBuild(ctx context.Context, args []string, stdout, stderr io.Writ
 		return errors.New("--spec is required")
 	}
 
-	snap, err := schematic.BuildSnapshot(ctx, schematic.WithRelease(schematic.FromOpenAPIFile(*specPath), *release))
+	var src schematic.Source
+	if strings.TrimSpace(*dialectFlag) != "" {
+		d, err := snapshot.ParseDialect(*dialectFlag)
+		if err != nil {
+			return err
+		}
+		src = schematic.FromOpenAPIFileForDialect(*specPath, d)
+	} else {
+		src = schematic.FromOpenAPIFile(*specPath)
+	}
+
+	snap, err := schematic.BuildSnapshot(ctx, schematic.WithRelease(src, *release))
 	if err != nil {
 		return err
 	}
@@ -53,8 +66,9 @@ func runSnapshotBuild(ctx context.Context, args []string, stdout, stderr io.Writ
 func runSnapshotPull(ctx context.Context, args []string, stdout, stderr io.Writer, logger *slog.Logger) error {
 	fs := flag.NewFlagSet("snapshot pull", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	dsn := fs.String("dsn", os.Getenv("DATABASE_URL"), "PostgreSQL connection DSN (default: $DATABASE_URL)")
-	schema := fs.String("schema", "public", "PostgreSQL schema to introspect")
+	dsn := fs.String("dsn", os.Getenv("DATABASE_URL"), "Database DSN: PostgreSQL, MySQL, or SQLite (default: $DATABASE_URL)")
+	dialectFlag := fs.String("dialect", "", "Database dialect override: postgres | mysql | sqlite (auto-detected from DSN)")
+	schema := fs.String("schema", "", "Database schema/namespace to introspect")
 	release := fs.String("release", "", "Optional release tag to stamp onto the snapshot")
 	outPath := fs.String("out", "", "Output snapshot JSON file (default: stdout)")
 	if err := fs.Parse(args); err != nil {
@@ -66,8 +80,15 @@ func runSnapshotPull(ctx context.Context, args []string, stdout, stderr io.Write
 
 	opts := introspect.DefaultOptions()
 	opts.Schema = *schema
+	if strings.TrimSpace(*dialectFlag) != "" {
+		d, err := snapshot.ParseDialect(*dialectFlag)
+		if err != nil {
+			return err
+		}
+		opts.Dialect = d
+	}
 
-	snap, err := schematic.BuildSnapshot(ctx, schematic.WithRelease(schematic.FromPostgresDSN(*dsn, opts), *release))
+	snap, err := schematic.BuildSnapshot(ctx, schematic.WithRelease(schematic.FromDSN(*dsn, opts), *release))
 	if err != nil {
 		return err
 	}
@@ -80,7 +101,7 @@ func writeSnapshotOutput(snap *snapshot.Snapshot, outPath string, stdout io.Writ
 		if err := snapshot.Save(outPath, snap); err != nil {
 			return err
 		}
-		logger.Info("snapshot written", "path", outPath, "tables", len(snap.Tables), "digest", snap.Digest)
+		logger.Info("snapshot written", "path", outPath, "dialect", snap.EffectiveDialect(), "tables", len(snap.Tables), "digest", snap.Digest)
 		return nil
 	}
 	b, err := json.MarshalIndent(snap, "", "  ")

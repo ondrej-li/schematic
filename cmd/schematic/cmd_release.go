@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"strings"
 
 	"github.com/ondrej-li/schematic"
+	"github.com/ondrej-li/schematic/snapshot"
 )
 
 func runRelease(ctx context.Context, args []string, stdout, stderr io.Writer, logger *slog.Logger) error {
@@ -16,6 +18,7 @@ func runRelease(ctx context.Context, args []string, stdout, stderr io.Writer, lo
 	fs.SetOutput(stderr)
 	version := fs.String("version", "", "New release version identifier, e.g. v0.1.0 (required)")
 	specPath := fs.String("spec", "", "Path to master.openapi.yaml (required)")
+	dialectFlag := fs.String("dialect", "", "Target SQL dialect: postgres | mysql | sqlite (default: postgres or x-db-dialect)")
 	dir := fs.String("dir", "schema/snapshots", "Directory storing release snapshots and manifest.json")
 	allowEmpty := fs.Bool("allow-empty", false, "Allow cutting a release even when no schema changes occurred")
 	if err := fs.Parse(args); err != nil {
@@ -28,9 +31,20 @@ func runRelease(ctx context.Context, args []string, stdout, stderr io.Writer, lo
 		return errors.New("--spec is required")
 	}
 
+	var target schematic.Source
+	if strings.TrimSpace(*dialectFlag) != "" {
+		d, err := snapshot.ParseDialect(*dialectFlag)
+		if err != nil {
+			return err
+		}
+		target = schematic.FromOpenAPIFileForDialect(*specPath, d)
+	} else {
+		target = schematic.FromOpenAPIFile(*specPath)
+	}
+
 	res, err := schematic.CutRelease(ctx, schematic.ReleaseRequest{
 		Version:    *version,
-		Target:     schematic.FromOpenAPIFile(*specPath),
+		Target:     target,
 		Dir:        *dir,
 		AllowEmpty: *allowEmpty,
 	})
@@ -41,6 +55,7 @@ func runRelease(ctx context.Context, args []string, stdout, stderr io.Writer, lo
 	logger.Info("release snapshot created",
 		"version", res.Version,
 		"parent", res.Parent,
+		"dialect", res.Plan.Dialect,
 		"operations", len(res.Plan.Operations),
 		"destructive", res.Plan.HasDestructive(),
 		"snapshot", res.SnapshotPath,

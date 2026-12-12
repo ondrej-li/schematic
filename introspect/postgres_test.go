@@ -89,8 +89,8 @@ func (f *fakeCatalogDB) Query(_ context.Context, sql string, _ ...any) (pgx.Rows
 		}}, nil
 	case strings.Contains(sql, "FROM pg_constraint"):
 		return &fakeRows{data: [][]any{
-			{"pk_timber_lots", "p", []string{"id"}, "", []string{}, "a", "a", "PRIMARY KEY (id)", false},
-			{"chk_timber_lots_status_enum", "c", []string{"status"}, "", []string{}, "a", "a", "CHECK ((status = ANY (ARRAY['draft'::text]))) NOT VALID", true},
+			{"pk_timber_lots", "p", []string{"id"}, "", "", []string{}, "a", "a", "PRIMARY KEY (id)", false},
+			{"chk_timber_lots_status_enum", "c", []string{"status"}, "", "", []string{}, "a", "a", "CHECK ((status = ANY (ARRAY['draft'::text]))) NOT VALID", true},
 		}}, nil
 	case strings.Contains(sql, "FROM pg_trigger"):
 		return &fakeRows{}, nil

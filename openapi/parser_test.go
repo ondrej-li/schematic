@@ -103,3 +103,118 @@ func TestParseKitchensinkV2Extensions(t *testing.T) {
 		t.Fatalf("expected x-migration lock_timeout 1500ms, got %+v", lots.Migration)
 	}
 }
+
+func TestOpenAPIExportRoundTripZeroDrift(t *testing.T) {
+	specPath := filepath.Join("..", "examples", "kitchensink", "master.v1.openapi.yaml")
+	orig, err := openapi.ParseFile(specPath)
+	if err != nil {
+		t.Fatalf("ParseFile failed: %v", err)
+	}
+
+	yamlBytes, err := openapi.ExportYAML(orig, openapi.ExportOptions{Title: "RoundTrip", Version: "1.0.0"})
+	if err != nil {
+		t.Fatalf("ExportYAML failed: %v", err)
+	}
+
+	reparsed, err := openapi.ParseBytes(yamlBytes)
+	if err != nil {
+		t.Fatalf("re-parse exported YAML failed: %v\n%s", err, string(yamlBytes))
+	}
+
+	if orig.Digest != reparsed.Digest {
+		t.Fatalf("expected zero-drift round-trip digest:\n  orig:     %s\n  reparsed: %s\nexported yaml:\n%s",
+			orig.Digest, reparsed.Digest, string(yamlBytes))
+	}
+
+	jsonBytes, err := openapi.ExportJSON(orig, openapi.ExportOptions{Title: "RoundTripJSON", Version: "1.0.0"})
+	if err != nil {
+		t.Fatalf("ExportJSON failed: %v", err)
+	}
+	if !strings.Contains(string(jsonBytes), `"openapi": "3.1.0"`) {
+		t.Fatalf("unexpected ExportJSON output:\n%s", string(jsonBytes))
+	}
+}
+
+func TestParserAllOfNumericEnumStructuredDefaultAndDuplicates(t *testing.T) {
+	const spec = `openapi: 3.1.0
+info:
+  title: EdgeCases
+  version: 1.0.0
+components:
+  schemas:
+    AuditMixin:
+      type: object
+      required: [created_at]
+      properties:
+        created_at:
+          type: string
+          format: date-time
+      x-db-indexes:
+        - name: idx_audit_created_at
+          columns: [created_at]
+    Item:
+      x-db-table: items
+      allOf:
+        - $ref: "#/components/schemas/AuditMixin"
+      required: [id, priority]
+      properties:
+        id:
+          type: integer
+          x-db-pk: true
+          x-db-auto-increment: true
+        priority:
+          type: integer
+          enum: [1, 2, 3]
+        tags:
+          type: array
+          default: ["a", "b"]
+`
+	snap, err := openapi.ParseBytes([]byte(spec))
+	if err != nil {
+		t.Fatalf("ParseBytes failed: %v", err)
+	}
+	tbl := snap.FindTable("items")
+	if tbl == nil {
+		t.Fatal("expected items table")
+	}
+	if len(tbl.Indexes) != 1 || tbl.Indexes[0].Name != "idx_audit_created_at" {
+		t.Fatalf("expected inherited allOf index, got %+v", tbl.Indexes)
+	}
+	prio := tbl.FindColumn("priority")
+	if prio == nil || prio.Type != "integer" {
+		t.Fatalf("expected integer type for numeric enum, got %+v", prio)
+	}
+	var foundPrioCheck bool
+	for _, c := range tbl.Constraints {
+		if c.Name == "chk_items_priority_enum" && c.Expression == "priority IN (1, 2, 3)" {
+			foundPrioCheck = true
+		}
+	}
+	if !foundPrioCheck {
+		t.Fatalf("expected numeric enum CHECK expression, got %+v", tbl.Constraints)
+	}
+	tags := tbl.FindColumn("tags")
+	if tags == nil || tags.Default != `'["a","b"]'::jsonb` {
+		t.Fatalf("expected JSON-marshaled array default, got %+v", tags)
+	}
+	idCol := tbl.FindColumn("id")
+	if idCol == nil || !idCol.AutoIncrement {
+		t.Fatalf("expected AutoIncrement on id, got %+v", idCol)
+	}
+
+	// Duplicate table name should fail.
+	const dupSpec = `openapi: 3.1.0
+info: { title: Dup, version: 1.0.0 }
+components:
+  schemas:
+    A:
+      x-db-table: same
+      properties: { id: { type: integer, x-db-pk: true } }
+    B:
+      x-db-table: same
+      properties: { id: { type: integer, x-db-pk: true } }
+`
+	if _, err := openapi.ParseBytes([]byte(dupSpec)); err == nil {
+		t.Fatal("expected duplicate table error")
+	}
+}

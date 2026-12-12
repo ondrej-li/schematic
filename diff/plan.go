@@ -15,8 +15,10 @@ type OpKind string
 const (
 	OpCreateExtension         OpKind = "create_extension"
 	OpCreateOrReplaceFunction OpKind = "create_or_replace_function"
+	OpDropFunction            OpKind = "drop_function"
 	OpCreateTable             OpKind = "create_table"
 	OpDropTable               OpKind = "drop_table"
+	OpRebuildTable            OpKind = "rebuild_table"
 	OpRenameColumn            OpKind = "rename_column"
 	OpAlterTableBundle        OpKind = "alter_table_bundle"
 	OpDropColumn              OpKind = "drop_column"
@@ -42,33 +44,36 @@ type AlterAction struct {
 
 // Operation is a single atomic DDL or backfill step in a migration Plan.
 type Operation struct {
-	Kind        OpKind               `json:"kind"`
-	Phase       Phase                `json:"phase"`
-	Schema      string               `json:"schema,omitempty"`
-	Table       string               `json:"table,omitempty"`
-	Summary     string               `json:"summary"`
-	Destructive bool                 `json:"destructive,omitempty"`
-	LockTimeout string               `json:"lock_timeout,omitempty"`
-	Extension   *snapshot.Extension  `json:"extension,omitempty"`
-	Function    *snapshot.Function   `json:"function,omitempty"`
-	TableDef    *snapshot.Table      `json:"table_def,omitempty"`
-	OldName     string               `json:"old_name,omitempty"`
-	NewName     string               `json:"new_name,omitempty"`
-	ColumnName  string               `json:"column_name,omitempty"`
-	Actions     []AlterAction        `json:"actions,omitempty"`
-	Constraint  *snapshot.Constraint `json:"constraint,omitempty"`
-	Index       *snapshot.Index      `json:"index,omitempty"`
-	Trigger     *snapshot.Trigger    `json:"trigger,omitempty"`
-	Backfill    *snapshot.Backfill   `json:"backfill,omitempty"`
+	Kind         OpKind               `json:"kind"`
+	Phase        Phase                `json:"phase"`
+	Schema       string               `json:"schema,omitempty"`
+	Table        string               `json:"table,omitempty"`
+	Summary      string               `json:"summary"`
+	Destructive  bool                 `json:"destructive,omitempty"`
+	LockTimeout  string               `json:"lock_timeout,omitempty"`
+	Extension    *snapshot.Extension  `json:"extension,omitempty"`
+	Function     *snapshot.Function   `json:"function,omitempty"`
+	TableDef     *snapshot.Table      `json:"table_def,omitempty"`
+	FromTableDef *snapshot.Table      `json:"from_table_def,omitempty"`
+	ColumnMap    map[string]string    `json:"column_map,omitempty"` // newCol -> oldCol for table rebuilds
+	OldName      string               `json:"old_name,omitempty"`
+	NewName      string               `json:"new_name,omitempty"`
+	ColumnName   string               `json:"column_name,omitempty"`
+	Actions      []AlterAction        `json:"actions,omitempty"`
+	Constraint   *snapshot.Constraint `json:"constraint,omitempty"`
+	Index        *snapshot.Index      `json:"index,omitempty"`
+	Trigger      *snapshot.Trigger    `json:"trigger,omitempty"`
+	Backfill     *snapshot.Backfill   `json:"backfill,omitempty"`
 }
 
 // Plan is the deterministic output of comparing two Snapshots.
 type Plan struct {
-	FromRelease string      `json:"from_release,omitempty"`
-	ToRelease   string      `json:"to_release,omitempty"`
-	FromDigest  string      `json:"from_digest"`
-	ToDigest    string      `json:"to_digest"`
-	Operations  []Operation `json:"operations"`
+	Dialect     snapshot.Dialect `json:"dialect,omitempty"`
+	FromRelease string           `json:"from_release,omitempty"`
+	ToRelease   string           `json:"to_release,omitempty"`
+	FromDigest  string           `json:"from_digest"`
+	ToDigest    string           `json:"to_digest"`
+	Operations  []Operation      `json:"operations"`
 }
 
 func (p *Plan) IsEmpty() bool {
