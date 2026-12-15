@@ -37,6 +37,7 @@ Thank you for your interest in contributing to `schematic`!
 - **Formatting & Linting:** All code must pass `gofmt -s`, `goimports`, `go fix`, `go vet`, `staticcheck`, and `govulncheck`.
 - **Two-mode parity:** Any new core capability should live in `github.com/ondrej-li/schematic` (embeddable library) first, with `cmd/schematic` (standalone CLI) acting as a thin wrapper.
 - **Tests:** Every bug fix or feature must include unit tests (and live PostgreSQL/MySQL/SQLite integration tests when touching SQL generation, introspection, or execution).
+- **Agent Instructions (`AGENTS.md`):** Automated coding agents must read [AGENTS.md](AGENTS.md) before making changes and keep it updated with every change affecting architecture, commands, workflows, or conventions.
 
 ## Commit & PR Conventions
 
